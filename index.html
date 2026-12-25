@@ -27,6 +27,12 @@
   .tgl { flex: 1; min-width: 140px; padding: 10px; font-size: 16px; border-radius: 12px;
          border: 2px solid #d5dde3; background: #fff; cursor: pointer; color: #1c2733; }
   .tgl.on { border-color: #1976d2; background: #e3f0fd; font-weight: 700; }
+  .rateRow { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  .rateRow span { font-size: 16px; font-weight: 700; white-space: nowrap; }
+  .rateRow input[type="range"] { flex: 1; height: 28px; }
+  .voicePanel { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+  .voicePanel button { padding: 10px 12px; font-size: 16px; border-radius: 12px; border: 2px solid #cfd8dc; background: #fff; text-align: left; color: inherit; }
+  .voicePanel button.on { border-color: #1976d2; background: #e3f0fd; font-weight: 700; }
   .stats { font-size: 15px; color: #44566b; text-align: center; }
   .stats b { color: #1c2733; }
   .prompt { font-size: 20px; margin: 4px 0 12px; }
@@ -94,12 +100,13 @@
   <div class="card hidden" id="settingsCard" style="margin-top:12px">
     <div class="toggles">
       <button class="tgl on" id="tglRomaji">Ромадзи: вкл</button>
-      <button class="tgl on" id="tglSlow">Скорость: медленная</button>
       <button class="tgl" id="tglKanji">Кандзи: выкл</button>
       <button class="tgl" id="tglBm">Закладки: выкл</button>
       <button class="tgl on" id="tglPortion">Порция: 20</button>
       <button class="tgl" id="tglVoice">Голос: авто</button>
     </div>
+    <div id="voicePanel" class="voicePanel hidden"></div>
+    <div class="rateRow"><span id="rateLabel">Скорость: 0.85×</span><input type="range" id="rateSlider" min="0.6" max="1.4" step="0.05" value="0.85"></div>
     <div class="vhint">Если голос звучит плоско, скачай улучшенный японский голос — это бесплатно и делается один раз.<br>iPhone: Настройки → Универсальный доступ → Устный контент → Голоса → Японский → Kyoko (улучшенный) или Otoya.<br>Android: Настройки → Специальные возможности → Синтез речи → движок Google → Установить голосовые данные → Японский (на Samsung сначала выбери движком Google, а не Samsung).<br>После скачивания голос сам появится в кнопке «Голос» выше — выбери его там.</div>
   </div>
 
@@ -124,7 +131,7 @@ var TOPICS = ["Надо: なければ", "Если: たら・なら・ば", "Хо
 var NOTES = ["основа глагола","て-форма: связка действий","отрицательная форма","прош. время"];
 var LEVELS = ["N5","N4","N3","N2","N1"];
 var LS_KEY = "sentence_trainer_v1";
-var RATES = [0.7, 0.85, 1.0, 1.15, 1.3]; // speech-rate steps for the Скорость button
+var RATE_MIN = 0.6, RATE_MAX = 1.4; // speech-rate slider bounds
 
 var state = {
   mode: "build",
@@ -154,7 +161,7 @@ state.voiceName = (state.stats.settings && state.stats.settings.voiceName) || ""
 if (state.stats.settings && Array.isArray(state.stats.settings.levels) && state.stats.settings.levels.length === 5 && state.stats.settings.levels.some(Boolean)) {
   state.levels = state.stats.settings.levels.map(function (b) { return !!b; });
 }
-if (state.stats.settings && typeof state.stats.settings.rate === "number" && RATES.indexOf(state.stats.settings.rate) >= 0) {
+if (state.stats.settings && typeof state.stats.settings.rate === "number" && state.stats.settings.rate >= RATE_MIN && state.stats.settings.rate <= RATE_MAX) {
   state.rate = state.stats.settings.rate;
 } else if (state.stats.settings && typeof state.stats.settings.slow === "boolean") {
   state.rate = state.stats.settings.slow ? 0.85 : 1.0;
@@ -335,35 +342,37 @@ function prevSentence() {
 
 function voiceScore(v) {
   var uri = (v.voiceURI || "").toLowerCase();
+  var name = (v.name || "").toLowerCase();
   var s = 0;
-  if (uri.indexOf("premium") !== -1) s += 3;
-  else if (uri.indexOf("enhanced") !== -1) s += 2;
-  if (uri.indexOf("compact") !== -1) s -= 1;
+  if (uri.indexOf("premium") !== -1 || name.indexOf("premium") !== -1) s += 4;
+  else if (uri.indexOf("enhanced") !== -1 || name.indexOf("enhanced") !== -1) s += 3;
+  if (uri.indexOf("network") !== -1) s += 2; // Android: network voices sound better
+  if (uri.indexOf("compact") !== -1) s -= 2;
+  if (name.indexOf("kyoko") !== -1) s += 1; // Klyk's pick on iPhone: Kyoko, not Otoya
   return s;
 }
 function resolveVoice() {
-  // The voice the learner picked, resolved against the CURRENT voice
-  // list: exact voiceURI first (URI strings differ between Safari and
-  // in-app browsers), then the saved voice NAME (preferring its
-  // enhanced/premium variant), then simply the best Japanese voice
-  // available. Returns null only for the explicit "авто" choice.
-  if (!state.voiceURI && !state.voiceName) return null;
+  // The chosen voice is stored by NAME and resolved to the best variant
+  // of that name in the CURRENT list (enhanced over compact) — never
+  // pinned to one saved voiceURI, which used to freeze the compact
+  // variant forever (Klyk, 2026-12-25). "Авто" (no name saved) takes the
+  // best Kyoko available, else the best Japanese voice on this device.
+  // The list is whatever this phone/browser offers (iPhone or Android);
+  // a name saved on one device falls back to "авто" logic on another,
+  // where that voice does not exist.
   var vs = speechSynthesis.getVoices() || [];
   var ja = vs.filter(function (v) { return (v.lang || "").toLowerCase().indexOf("ja") === 0; });
   if (!ja.length) return null;
-  var i;
-  for (i = 0; i < ja.length; i++) {
-    if (ja[i].voiceURI === state.voiceURI) return ja[i];
+  function bestOf(list) {
+    return list.slice().sort(function (a, b) { return voiceScore(b) - voiceScore(a); })[0];
   }
   if (state.voiceName) {
     var named = ja.filter(function (v) { return v.name === state.voiceName; });
-    if (named.length) {
-      named.sort(function (a, b) { return voiceScore(b) - voiceScore(a); });
-      return named[0];
-    }
+    if (named.length) return bestOf(named);
   }
-  ja.sort(function (a, b) { return voiceScore(b) - voiceScore(a); });
-  return ja[0];
+  var kyoko = ja.filter(function (v) { return (v.name || "").toLowerCase().indexOf("kyoko") !== -1; });
+  if (kyoko.length) return bestOf(kyoko);
+  return bestOf(ja);
 }
 function speak(text) {
   try {
@@ -950,20 +959,21 @@ document.getElementById("tglRomaji").addEventListener("click", function () {
     romEl.parentNode.removeChild(romEl);
   }
 });
-function rateLabel() { return "Скорость: " + state.rate.toFixed(2).replace(/0$/, "") + "×"; }
-document.getElementById("tglSlow").addEventListener("click", function () {
-  var i = RATES.indexOf(state.rate);
-  state.rate = RATES[(i + 1) % RATES.length];
-  this.textContent = rateLabel();
-  this.classList.toggle("on", state.rate !== 1);
+var rateSlider = document.getElementById("rateSlider");
+var rateLabelEl = document.getElementById("rateLabel");
+function paintRate() {
+  rateLabelEl.textContent = "Скорость: " + state.rate.toFixed(2).replace(/0$/, "") + "×";
+  if (parseFloat(rateSlider.value) !== state.rate) rateSlider.value = state.rate;
+}
+rateSlider.addEventListener("input", function () {
+  state.rate = parseFloat(rateSlider.value);
+  paintRate();
+});
+rateSlider.addEventListener("change", function () {
   saveSettings();
   if (state.current >= 0) playAudio();
 });
-(function paintSlowToggle() {
-  var b = document.getElementById("tglSlow");
-  b.textContent = rateLabel();
-  b.classList.toggle("on", state.rate !== 1);
-})();
+paintRate();
 var tglPortionBtn = document.getElementById("tglPortion");
 function paintPortionToggle() {
   tglPortionBtn.textContent = "Порция: " + portionSize();
@@ -1036,16 +1046,18 @@ function shortVoiceName(v) {
 }
 function paintVoiceToggle() {
   var label = "авто";
-  for (var i = 0; i < jaVoices.length; i++) {
-    if (jaVoices[i].voiceURI === state.voiceURI) label = shortVoiceName(jaVoices[i]);
-  }
-  if (label === "авто" && state.voiceName) {
-    // The saved voice is not in the (possibly still partial) system
-    // list — show its name anyway: the choice is remembered, not lost.
+  if (state.voiceName) {
+    // Show the best variant of the saved name (the quality tag comes
+    // from that variant); before the list loads, show the name itself.
     label = state.voiceName.length > 14 ? state.voiceName.slice(0, 14) : state.voiceName;
+    var named = jaVoices.filter(function (v) { return v.name === state.voiceName; });
+    if (named.length) {
+      named.sort(function (a, b) { return voiceScore(b) - voiceScore(a); });
+      label = shortVoiceName(named[0]);
+    }
   }
   tglVoiceBtn.textContent = "Голос: " + label;
-  tglVoiceBtn.classList.toggle("on", !!state.voiceURI || !!state.voiceName);
+  tglVoiceBtn.classList.toggle("on", !!state.voiceName);
 }
 function loadVoices() {
   try {
@@ -1063,20 +1075,43 @@ try {
     speechSynthesis.onvoiceschanged = loadVoices;
   }
 } catch (e) {}
+var voicePanel = document.getElementById("voicePanel");
+function buildVoicePanel() {
+  voicePanel.innerHTML = "";
+  function entry(label, name, uri) {
+    var active = name ? (state.voiceName === name) : !state.voiceName;
+    var b = el("button", active ? "on" : "", label);
+    b.addEventListener("click", function () {
+      state.voiceName = name;
+      state.voiceURI = uri;
+      paintVoiceToggle();
+      saveSettings();
+      voicePanel.classList.add("hidden");
+      speak("こんにちは");
+    });
+    voicePanel.appendChild(b);
+  }
+  entry("Авто — лучший доступный на этом устройстве", "", "");
+  var seen = {};
+  jaVoices.forEach(function (v) {
+    if (!v.name || seen[v.name]) return;
+    seen[v.name] = true;
+    var variants = jaVoices.filter(function (x) { return x.name === v.name; });
+    variants.sort(function (a, b) { return voiceScore(b) - voiceScore(a); });
+    entry(shortVoiceName(variants[0]), variants[0].name, variants[0].voiceURI);
+  });
+  if (!jaVoices.length) {
+    voicePanel.appendChild(el("div", "vhint", "Браузер пока не отдал список голосов. Закрой панель и нажми «Голос» ещё раз."));
+  }
+}
 tglVoiceBtn.addEventListener("click", function () {
   loadVoices(); // re-read the system list on every tap: it may have grown
-  var uris = [""].concat(jaVoices.map(function (v) { return v.voiceURI; }));
-  var idx = uris.indexOf(state.voiceURI);
-  idx = (idx + 1) % uris.length;
-  state.voiceURI = uris[idx];
-  var chosen = null;
-  for (var i = 0; i < jaVoices.length; i++) {
-    if (jaVoices[i].voiceURI === state.voiceURI) { chosen = jaVoices[i]; break; }
+  if (voicePanel.classList.contains("hidden")) {
+    buildVoicePanel();
+    voicePanel.classList.remove("hidden");
+  } else {
+    voicePanel.classList.add("hidden");
   }
-  state.voiceName = chosen ? chosen.name : "";
-  paintVoiceToggle();
-  saveSettings();
-  speak("こんにちは");
 });
 
 renderLevels();
