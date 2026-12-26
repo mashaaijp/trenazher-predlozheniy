@@ -132,6 +132,7 @@ window.__PUT = function (lv, gidx, entries) {
   for (var k = 0; k < entries.length; k++) DATA[gidx[k]] = entries[k];
   levelLoaded[lv] = true;
   levelLoading[lv] = false;
+  getKeitaIdx(LEVELS[lv].toLowerCase()).catch(function () {});
   onLevelReady();
 };
 function loadLevel(lv) {
@@ -418,6 +419,7 @@ function playAudio() {
   if (state.current < 0) return;
   var s = DATA[state.current];
   if (!s) return;
+  unlockFileAudio();
   stopFileAudio();
   try { speechSynthesis.cancel(); } catch (e) {}
   // Primary: the pre-generated Keita file for this sentence (neural voice,
@@ -429,8 +431,26 @@ function playAudio() {
 var keitaIdxCache = {};
 var packBufCache = {};
 var curAudio = null;
+var fileAudio = null;
+var SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+function getFileAudio() {
+  if (!fileAudio) fileAudio = new Audio();
+  return fileAudio;
+}
+// iOS only lets an <audio> element start if play() was called inside a tap.
+// Unlock the shared element synchronously on the tap that asked for audio;
+// the real clip is swapped in when its bytes arrive.
+function unlockFileAudio() {
+  var a = getFileAudio();
+  if (!a.src) {
+    a.src = SILENT_WAV;
+    var p = a.play();
+    if (p && p.catch) p.catch(function () {});
+  }
+}
 function stopFileAudio() {
-  if (curAudio) { try { curAudio.pause(); } catch (e) {} curAudio = null; }
+  if (fileAudio) { try { fileAudio.pause(); } catch (e) {} }
+  curAudio = null;
 }
 function getKeitaIdx(name) {
   if (keitaIdxCache[name]) return Promise.resolve(keitaIdxCache[name]);
@@ -462,13 +482,10 @@ function playKeita(g, s) {
     return fetchPackSlice(name, rec[0], rec[1], rec[2]);
   }).then(function (blob) {
     var url = URL.createObjectURL(blob);
-    var a = new Audio(url);
+    var a = getFileAudio();
+    a.src = url;
     a.playbackRate = state.rate;
     curAudio = a;
-    a.addEventListener("ended", function () {
-      URL.revokeObjectURL(url);
-      if (curAudio === a) curAudio = null;
-    });
     var p = a.play();
     if (p && p.catch) p.catch(function () { speak(s[5]); });
   });
