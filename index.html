@@ -103,6 +103,7 @@
       <button class="tgl" id="tglKanji">Кандзи: выкл</button>
       <button class="tgl" id="tglBm">Закладки: выкл</button>
       <button class="tgl on" id="tglPortion">Порция: 20</button>
+      <button class="tgl on" id="tglFileVoice">Озвучка: Кейта</button>
       <button class="tgl" id="tglVoice">Голос: авто</button>
     </div>
     <div id="voicePanel" class="voicePanel hidden"></div>
@@ -167,6 +168,7 @@ var state = {
   rate: 0.85, // speech rate (was the slow toggle: 0.85 = медленная)
   showKanji: false, // kanji mode (harder): tiles and answers show surfaces/jp
   voiceURI: "",    // chosen ja-JP TTS voice ("" = device default)
+  fileVoice: "keita", // pre-generated file voice: "keita" (this repo) or "nanami" (second repo)
   pool: [],        // current portion: shuffled indices into DATA
   poolPos: 0,
   queue: [],       // remaining unlearned indices for upcoming portions
@@ -184,6 +186,7 @@ var state = {
 };
 state.showKanji = !!(state.stats.settings && state.stats.settings.kanji);
 state.voiceURI = (state.stats.settings && state.stats.settings.voice) || "";
+state.fileVoice = (state.stats.settings && state.stats.settings.fileVoice === "nanami") ? "nanami" : "keita";
 state.voiceName = (state.stats.settings && state.stats.settings.voiceName) || "";
 if (state.stats.settings && Array.isArray(state.stats.settings.levels) && state.stats.settings.levels.length === 5 && state.stats.settings.levels.some(Boolean)) {
   state.levels = state.stats.settings.levels.map(function (b) { return !!b; });
@@ -234,6 +237,7 @@ function saveSettings() {
   state.stats.settings = state.stats.settings || {};
   state.stats.settings.kanji = state.showKanji;
   state.stats.settings.voice = state.voiceURI;
+  state.stats.settings.fileVoice = state.fileVoice;
   state.stats.settings.voiceName = state.voiceName;
   state.stats.settings.levels = state.levels;
   state.stats.settings.rate = state.rate;
@@ -428,6 +432,10 @@ function playAudio() {
   playKeita(state.current, s).catch(function () { speak(s[5]); });
 }
 
+var FILE_VOICE_BASE = {
+  keita: "audio/keita/",
+  nanami: "https://mashaaijp.github.io/trenazher-predlozheniy-nanami/audio/nanami/"
+};
 var keitaIdxCache = {};
 var packBufCache = {};
 var curAudio = null;
@@ -453,18 +461,19 @@ function stopFileAudio() {
   curAudio = null;
 }
 function getKeitaIdx(name) {
-  if (keitaIdxCache[name]) return Promise.resolve(keitaIdxCache[name]);
-  return fetch("audio/keita/" + name + "/index.json").then(function (r) {
+  var key = state.fileVoice + "/" + name;
+  if (keitaIdxCache[key]) return Promise.resolve(keitaIdxCache[key]);
+  return fetch(FILE_VOICE_BASE[state.fileVoice] + name + "/index.json").then(function (r) {
     if (!r.ok) throw new Error("no index");
     return r.json();
-  }).then(function (j) { keitaIdxCache[name] = j; return j; });
+  }).then(function (j) { keitaIdxCache[key] = j; return j; });
 }
 function fetchPackSlice(name, pack, off, len) {
-  var url = "audio/keita/" + name + "/pack-" + ("00" + pack).slice(-3) + ".mp3";
+  var url = FILE_VOICE_BASE[state.fileVoice] + name + "/pack-" + ("00" + pack).slice(-3) + ".mp3";
   return fetch(url, { headers: { Range: "bytes=" + off + "-" + (off + len - 1) } }).then(function (r) {
     if (r.status === 206) return r.blob();
     if (r.ok) {
-      var key = name + "/" + pack;
+      var key = state.fileVoice + "/" + name + "/" + pack;
       if (packBufCache[key]) return new Blob([packBufCache[key].slice(off, off + len)], { type: "audio/mpeg" });
       return r.arrayBuffer().then(function (buf) {
         packBufCache[key] = buf;
@@ -1126,6 +1135,21 @@ tglKanjiBtn.addEventListener("click", function () {
 });
 paintKanjiToggle();
 
+var tglFileVoiceBtn = document.getElementById("tglFileVoice");
+function paintFileVoice() {
+  tglFileVoiceBtn.textContent = "Озвучка: " + (state.fileVoice === "nanami" ? "Нанами" : "Кейта");
+  tglFileVoiceBtn.classList.add("on");
+}
+tglFileVoiceBtn.addEventListener("click", function () {
+  state.fileVoice = state.fileVoice === "nanami" ? "keita" : "nanami";
+  saveSettings();
+  paintFileVoice();
+  if (state.current >= 0 && DATA[state.current]) {
+    var lvName = LEVELS[DATA[state.current][3]].toLowerCase();
+    getKeitaIdx(lvName).catch(function () {});
+  }
+});
+paintFileVoice();
 var tglVoiceBtn = document.getElementById("tglVoice");
 var jaVoices = [];
 function shortVoiceName(v) {
