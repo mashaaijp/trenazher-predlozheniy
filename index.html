@@ -811,6 +811,9 @@ function renderBuild(card, s, listenOnly) {
     card.appendChild(hint);
     card.appendChild(ruBox);
   } else {
+    var pb = el("button", "play", "▶ Слушать");
+    pb.addEventListener("click", playAudio);
+    card.appendChild(pb);
     card.appendChild(el("div", "prompt ru", s[2]));
   }
 
